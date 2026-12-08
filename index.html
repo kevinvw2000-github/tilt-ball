@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Tilt Ball</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; background: #14161c; touch-action: none; overscroll-behavior: none; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #e9e6dc; }
+  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; }
+
+  #hud {
+    position: fixed; top: 0; left: 0; right: 0;
+    padding: calc(env(safe-area-inset-top) + 10px) 16px 10px;
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-weight: 700; font-size: 20px; pointer-events: none;
+    font-variant-numeric: tabular-nums;
+  }
+  #hud .best { font-size: 14px; opacity: .6; font-weight: 600; }
+
+  #sensor {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    padding: 8px 16px calc(env(safe-area-inset-bottom) + 10px);
+    font: 12px/1.4 ui-monospace, Menlo, monospace; opacity: .55;
+    display: flex; justify-content: space-between; pointer-events: none;
+  }
+
+  .overlay {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px; text-align: center;
+    padding: 24px; background: rgba(12, 13, 17, .82);
+    -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+  }
+  .overlay h1 { font-size: 44px; letter-spacing: -1px; }
+  .overlay p { max-width: 300px; line-height: 1.45; opacity: .8; }
+  .overlay small { max-width: 300px; opacity: .5; line-height: 1.4; }
+  .hidden { display: none !important; }
+  button {
+    font: inherit; font-size: 20px; font-weight: 700; color: #14161c;
+    background: #f2c14e; border: 0; border-radius: 999px; padding: 16px 40px;
+    box-shadow: 0 6px 0 #b8892a; cursor: pointer;
+  }
+  button:active { transform: translateY(4px); box-shadow: 0 2px 0 #b8892a; }
+
+  #toast {
+    position: fixed; left: 50%; top: 22%; transform: translateX(-50%);
+    background: rgba(0,0,0,.7); padding: 10px 16px; border-radius: 10px;
+    font-size: 14px; opacity: 0; transition: opacity .3s; pointer-events: none;
+    max-width: 85vw; text-align: center;
+  }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud"><span>Coins: <span id="score">0</span></span><span class="best">Best: <span id="best">0</span></span></div>
+<div id="sensor"><span id="raw">β —  γ —</span><span id="mode">waiting</span></div>
+<div id="toast"></div>
+
+<div id="start" class="overlay">
+  <h1>Tilt Ball</h1>
+  <p>Tilt your phone to roll the ball. Grab the coins and stay out of the holes. Every few coins adds another hole.</p>
+  <button id="startBtn">Tap to start</button>
+  <small>Hold the phone the way you like before tapping. That angle becomes "level." Double-tap during play to re-level.</small>
+</div>
+
+<div id="over" class="overlay hidden">
+  <h1>Fell in!</h1>
+  <p id="overText"></p>
+  <button id="againBtn">Play again</button>
+</div>
+
+<script>
+(() => {
+  // ---------- Canvas setup ----------
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, DPR = 1, UNIT = 1;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 3);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    UNIT = Math.min(W, H) / 100; // sizes scale with the screen
+    if (ball) { ball.x = clamp(ball.x, ball.r, W - ball.r); ball.y = clamp(ball.y, ball.r, H - ball.r); }
+  }
+  window.addEventListener('resize', resize);
+
+  // ---------- Helpers ----------
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const $ = id => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+  };
+  function toast(msg, ms = 2200) {
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+  }
+
+  // ---------- Tilt input ----------
+  // tilt.x / tilt.y are in degrees relative to the "level" angle, in SCREEN coordinates
+  const tilt = { x: 0, y: 0 };
+  let rawX = 0, rawY = 0;           // remapped but uncalibrated
+  let offX = 0, offY = 0;           // calibration offsets
+  let needCalibrate = true;
+  let gotSensor = false;
+  let inputMode = 'waiting';
+  const MAX_TILT = 25;              // degrees of tilt for full acceleration
+  const SMOOTH = 0.25;              // 0..1, higher = more responsive, lower = smoother
+
+  function screenAngle() {
+    if (screen.orientation && typeof screen.orientation.angle === 'number') return screen.orientation.angle;
+    if (typeof window.orientation === 'number') return window.orientation; // older iOS
+    return 0;
+  }
+
+  // Device axes don't rotate with the screen, so remap beta/gamma to screen x/y
+  function remap(beta, gamma) {
+    switch (((screenAngle() % 360) + 360) % 360) {
+      case 90:  return { x:  beta,  y: -gamma };
+      case 180: return { x: -gamma, y: -beta };
+      case 270: return { x: -beta,  y:  gamma };
+      default:  return { x:  gamma, y:  beta };
+    }
+  }
+
+  function onOrientation(e) {
+    if (e.beta == null || e.gamma == null) return; // sensor blocked or absent
+    if (!gotSensor) { gotSensor = true; setMode('tilt sensor'); }
+    const m = remap(e.beta, e.gamma);
+    rawX = m.x; rawY = m.y;
+    if (needCalibrate) { offX = rawX; offY = rawY; needCalibrate = false; tilt.x = tilt.y = 0; }
+    const tx = clamp(rawX - offX, -MAX_TILT, MAX_TILT);
+    const ty = clamp(rawY - offY, -MAX_TILT, MAX_TILT);
+    tilt.x += (tx - tilt.x) * SMOOTH;
+    tilt.y += (ty - tilt.y) * SMOOTH;
+    $('raw').textContent = `β ${e.beta.toFixed(1)}°  γ ${e.gamma.toFixed(1)}°`;
+  }
+
+  // Re-level when the screen rotates
+  const recal = () => { needCalibrate = true; };
+  if (screen.orientation) screen.orientation.addEventListener('change', recal);
+  window.addEventListener('orientationchange', recal);
+
+  async function enableSensors() {
+    // iOS 13+: must be requested from inside a tap handler
+    if (typeof DeviceOrientationEvent !== 'undefined' &&
+        typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res !== 'granted') { useFallback('Motion access denied, so drag to steer instead.'); return; }
+      } catch (err) {
+        useFallback('Could not get motion access (the page must be on HTTPS). Drag to steer instead.');
+        return;
+      }
+    }
+    window.addEventListener('deviceorientation', onOrientation);
+    // If nothing arrives (desktop, blocked in site settings, plain http), fall back
+    setTimeout(() => { if (!gotSensor) useFallback('No tilt sensor found. Drag or use the arrow keys to steer.'); }, 1200);
+  }
+
+  // ---------- Fallback: drag / arrow keys ----------
+  let fallback = false;
+  function useFallback(msg) {
+    if (fallback) return;
+    fallback = true; setMode('drag / keys'); toast(msg, 3500);
+  }
+  function setMode(m) { inputMode = m; $('mode').textContent = m; }
+
+  let dragging = false;
+  canvas.addEventListener('pointerdown', e => { if (fallback) { dragging = true; dragTo(e); } });
+  window.addEventListener('pointermove', e => { if (dragging) dragTo(e); });
+  window.addEventListener('pointerup', () => { if (dragging) { dragging = false; tilt.x = tilt.y = 0; } });
+  function dragTo(e) {
+    // Pointer offset from the ball acts as the "tilt"
+    tilt.x = clamp((e.clientX - ball.x) / (UNIT * 1.2), -MAX_TILT, MAX_TILT);
+    tilt.y = clamp((e.clientY - ball.y) / (UNIT * 1.2), -MAX_TILT, MAX_TILT);
+  }
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.key] = true;
+    if (e.key.startsWith('Arrow')) { e.preventDefault(); if (!gotSensor) useFallback('Using arrow keys.'); }
+  });
+  window.addEventListener('keyup', e => { keys[e.key] = false; });
+  function keyTilt() {
+    if (!fallback || dragging) return;
+    const kx = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
+    const ky = (keys.ArrowDown ? 1 : 0) - (keys.ArrowUp ? 1 : 0);
+    tilt.x += (kx * MAX_TILT - tilt.x) * 0.2;
+    tilt.y += (ky * MAX_TILT - tilt.y) * 0.2;
+  }
+
+  // Double-tap to re-level
+  let lastTap = 0;
+  canvas.addEventListener('pointerup', () => {
+    const now = performance.now();
+    if (now - lastTap < 300 && gotSensor) { needCalibrate = true; toast('Re-leveled'); }
+    lastTap = now;
+  });
+
+  // ---------- Game state ----------
+  let ball = null, coins = [], holes = [], particles = [];
+  let score = 0, best = +(store.get('tiltball-best') || 0), running = false;
+  $('best').textContent = best;
+
+  function randomSpot(r, avoid) {
+    const pad = r + UNIT * 4;
+    const top = UNIT * 9, bottom = UNIT * 6; // keep clear of the HUD
+    for (let i = 0; i < 80; i++) {
+      const p = { x: pad + Math.random() * (W - pad * 2), y: top + pad + Math.random() * (H - top - bottom - pad * 2) };
+      if (avoid.every(o => dist(p, o) > o.r + r + UNIT * 6)) return p;
+    }
+    return { x: W / 2, y: H / 2 };
+  }
+
+  function obstacles() { return [ball, ...coins, ...holes]; }
+
+  function addCoin() {
+    const r = UNIT * 3.2;
+    coins.push({ ...randomSpot(r, obstacles()), r, spin: Math.random() * 6 });
+  }
+  function addHole() {
+    const r = UNIT * 5.5;
+    // Give the ball extra room so a new hole never spawns right under it
+    const avoid = obstacles().map(o => o === ball ? { ...o, r: o.r + UNIT * 14 } : o);
+    holes.push({ ...randomSpot(r, avoid), r });
+  }
+
+  function newGame() {
+    ball = { x: W / 2, y: H / 2, vx: 0, vy: 0, r: UNIT * 4 };
+    coins = []; holes = []; particles = []; score = 0;
+    $('score').textContent = 0;
+    addHole(); addCoin();
+    running = true;
+  }
+
+  function burst(x, y, color, n = 14) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = UNIT * (10 + Math.random() * 25);
+      particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, color });
+    }
+  }
+
+  function buzz(ms) { if (navigator.vibrate) navigator.vibrate(ms); } // Android only; iOS ignores
+
+  function gameOver() {
+    running = false;
+    buzz([60, 40, 120]);
+    if (score > best) { best = score; store.set('tiltball-best', best); $('best').textContent = best; }
+    $('overText').textContent = `You grabbed ${score} coin${score === 1 ? '' : 's'}.` + (score === best && score > 0 ? ' New best!' : '');
+    setTimeout(() => $('over').classList.remove('hidden'), 450);
+  }
+
+  // ---------- Physics ----------
+  const ACCEL = 1800;      // px/s² at full tilt (scaled below by UNIT)
+  const FRICTION = 0.985;  // per-frame velocity retention (normalized to 60fps)
+  const BOUNCE = 0.45;     // wall restitution
+
+  function update(dt) {
+    keyTilt();
+    if (!running) { updateParticles(dt); return; }
+
+    const scale = UNIT / 8;
+    ball.vx += (tilt.x / MAX_TILT) * ACCEL * scale * dt;
+    ball.vy += (tilt.y / MAX_TILT) * ACCEL * scale * dt;
+    const f = Math.pow(FRICTION, dt * 60);
+    ball.vx *= f; ball.vy *= f;
+    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+
+    // Walls
+    if (ball.x < ball.r)     { ball.x = ball.r;     ball.vx = -ball.vx * BOUNCE; }
+    if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -ball.vx * BOUNCE; }
+    if (ball.y < ball.r)     { ball.y = ball.r;     ball.vy = -ball.vy * BOUNCE; }
+    if (ball.y > H - ball.r) { ball.y = H - ball.r; ball.vy = -ball.vy * BOUNCE; }
+
+    // Holes pull the ball in slightly when close, then swallow it
+    for (const h of holes) {
+      const d = dist(ball, h);
+      if (d < h.r + ball.r * 0.3) {
+        const pull = (1 - d / (h.r + ball.r)) * ACCEL * scale * 1.5 * dt;
+        ball.vx += (h.x - ball.x) / (d || 1) * pull;
+        ball.vy += (h.y - ball.y) / (d || 1) * pull;
+      }
+      if (d < h.r - ball.r * 0.4) {
+        ball.x = h.x; ball.y = h.y; ball.vx = ball.vy = 0;
+        burst(h.x, h.y, '#5a6075', 18);
+        gameOver();
+        return;
+      }
+    }
+
+    // Coins
+    for (let i = coins.length - 1; i >= 0; i--) {
+      const c = coins[i];
+      c.spin += dt * 4;
+      if (dist(ball, c) < c.r + ball.r) {
+        coins.splice(i, 1);
+        score++; $('score').textContent = score;
+        burst(c.x, c.y, '#f2c14e');
+        buzz(15);
+        if (score % 3 === 0) addHole();
+        addCoin();
+      }
+    }
+    updateParticles(dt);
+  }
+
+  function updateParticles(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vx *= 0.92; p.vy *= 0.92;
+      p.life -= dt * 1.8;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // ---------- Drawing ----------
+  function drawBoard() {
+    // Felt-like board with a subtle grid
+    ctx.fillStyle = '#1d3b33';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+    ctx.lineWidth = 1;
+    const step = UNIT * 10;
+    ctx.beginPath();
+    for (let x = step; x < W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+    for (let y = step; y < H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke();
+    // Inner wall shadow
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = UNIT * 1.5;
+    ctx.strokeRect(0, 0, W, H);
+  }
+
+  function drawHole(h) {
+    const g = ctx.createRadialGradient(h.x, h.y, h.r * 0.2, h.x, h.y, h.r);
+    g.addColorStop(0, '#000');
+    g.addColorStop(0.75, '#07100d');
+    g.addColorStop(1, '#2c5248');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawCoin(c) {
+    const squash = Math.abs(Math.cos(c.spin)) * 0.75 + 0.25; // spinning look
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.scale(squash, 1);
+    ctx.fillStyle = '#b8892a';
+    ctx.beginPath(); ctx.arc(0, UNIT * 0.4, c.r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#f2c14e';
+    ctx.beginPath(); ctx.arc(0, 0, c.r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.beginPath(); ctx.arc(-c.r * 0.3, -c.r * 0.3, c.r * 0.3, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawBall() {
+    const b = ball;
+    // Shadow offset in the direction of tilt, for a bit of depth
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(b.x + b.r * 0.25 + tilt.x * 0.05 * UNIT, b.y + b.r * 0.35 + tilt.y * 0.05 * UNIT, b.r, b.r * 0.9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const g = ctx.createRadialGradient(b.x - b.r * 0.35, b.y - b.r * 0.4, b.r * 0.1, b.x, b.y, b.r);
+    g.addColorStop(0, '#ffffff');
+    g.addColorStop(0.35, '#e05a47');
+    g.addColorStop(1, '#7a1f14');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawTiltIndicator() {
+    // Small "bubble level" in the corner showing current tilt
+    const R = UNIT * 6, cx = W - R - UNIT * 3, cy = H - R - UNIT * 8;
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
+    ctx.fillStyle = 'rgba(242,193,78,0.9)';
+    ctx.beginPath();
+    ctx.arc(cx + (tilt.x / MAX_TILT) * (R - UNIT), cy + (tilt.y / MAX_TILT) * (R - UNIT), UNIT * 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function draw() {
+    drawBoard();
+    holes.forEach(drawHole);
+    coins.forEach(drawCoin);
+    if (ball && running) drawBall();
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, UNIT * 0.9, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    drawTiltIndicator();
+  }
+
+  // ---------- Loop ----------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 1 / 30); // cap to avoid tunneling after pauses
+    last = now;
+    if (ball) update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Start / restart ----------
+  $('startBtn').addEventListener('click', async () => {
+    await enableSensors();          // must happen inside this tap on iOS
+    $('start').classList.add('hidden');
+    needCalibrate = true;
+    newGame();
+  });
+  $('againBtn').addEventListener('click', () => {
+    $('over').classList.add('hidden');
+    needCalibrate = true;
+    newGame();
+  });
+
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
