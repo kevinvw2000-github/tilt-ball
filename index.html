@@ -43,6 +43,7 @@
     box-shadow: 0 6px 0 #b8892a; cursor: pointer;
   }
   button:active { transform: translateY(4px); box-shadow: 0 2px 0 #b8892a; }
+  .learn-link { color: #f2c14e; font-weight: 600; text-decoration: none; padding: 10px; }
 
   #toast {
     position: fixed; left: 50%; top: 22%; transform: translateX(-50%);
@@ -65,6 +66,7 @@
   <p>Tilt your phone to roll the ball. Grab the coins and stay out of the holes. Every few coins adds another hole.</p>
   <button id="startBtn">Tap to start</button>
   <small>Hold the phone the way you like before tapping. That angle becomes "level." Double-tap during play to re-level.</small>
+  <a class="learn-link" href="learn.html">Watch an AI learn to play →</a>
 </div>
 
 <div id="over" class="overlay hidden">
@@ -73,8 +75,11 @@
   <button id="againBtn">Play again</button>
 </div>
 
+<script src="game-core.js"></script>
 <script>
 (() => {
+  const { C, clamp } = TiltCore;
+
   // ---------- Canvas setup ----------
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d');
@@ -85,14 +90,12 @@
     W = window.innerWidth; H = window.innerHeight;
     canvas.width = W * DPR; canvas.height = H * DPR;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    UNIT = Math.min(W, H) / 100; // sizes scale with the screen
-    if (ball) { ball.x = clamp(ball.x, ball.r, W - ball.r); ball.y = clamp(ball.y, ball.r, H - ball.r); }
+    UNIT = Math.min(W, H) / 100; // the board is 100 units across its short side
+    if (game) TiltCore.resize(game, W / UNIT, H / UNIT);
   }
   window.addEventListener('resize', resize);
 
   // ---------- Helpers ----------
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const $ = id => document.getElementById(id);
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -110,8 +113,7 @@
   let offX = 0, offY = 0;           // calibration offsets
   let needCalibrate = true;
   let gotSensor = false;
-  let inputMode = 'waiting';
-  const MAX_TILT = 25;              // degrees of tilt for full acceleration
+  const MAX_TILT = C.MAX_TILT;      // degrees of tilt for full acceleration
   const SMOOTH = 0.25;              // 0..1, higher = more responsive, lower = smoother
 
   function screenAngle() {
@@ -171,16 +173,16 @@
     if (fallback) return;
     fallback = true; setMode('drag / keys'); toast(msg, 3500);
   }
-  function setMode(m) { inputMode = m; $('mode').textContent = m; }
+  function setMode(m) { $('mode').textContent = m; }
 
   let dragging = false;
-  canvas.addEventListener('pointerdown', e => { if (fallback) { dragging = true; dragTo(e); } });
+  canvas.addEventListener('pointerdown', e => { if (fallback && game) { dragging = true; dragTo(e); } });
   window.addEventListener('pointermove', e => { if (dragging) dragTo(e); });
   window.addEventListener('pointerup', () => { if (dragging) { dragging = false; tilt.x = tilt.y = 0; } });
   function dragTo(e) {
     // Pointer offset from the ball acts as the "tilt"
-    tilt.x = clamp((e.clientX - ball.x) / (UNIT * 1.2), -MAX_TILT, MAX_TILT);
-    tilt.y = clamp((e.clientY - ball.y) / (UNIT * 1.2), -MAX_TILT, MAX_TILT);
+    tilt.x = clamp((e.clientX - game.ball.x * UNIT) / (UNIT * 1.2), -MAX_TILT, MAX_TILT);
+    tilt.y = clamp((e.clientY - game.ball.y * UNIT) / (UNIT * 1.2), -MAX_TILT, MAX_TILT);
   }
   const keys = {};
   window.addEventListener('keydown', e => {
@@ -204,39 +206,15 @@
     lastTap = now;
   });
 
-  // ---------- Game state ----------
-  let ball = null, coins = [], holes = [], particles = [];
-  let score = 0, best = +(store.get('tiltball-best') || 0), running = false;
+  // ---------- Game state (physics lives in game-core.js) ----------
+  let game = null, particles = [], running = false;
+  let best = +(store.get('tiltball-best') || 0);
   $('best').textContent = best;
 
-  function randomSpot(r, avoid) {
-    const pad = r + UNIT * 4;
-    const top = UNIT * 9, bottom = UNIT * 6; // keep clear of the HUD
-    for (let i = 0; i < 80; i++) {
-      const p = { x: pad + Math.random() * (W - pad * 2), y: top + pad + Math.random() * (H - top - bottom - pad * 2) };
-      if (avoid.every(o => dist(p, o) > o.r + r + UNIT * 6)) return p;
-    }
-    return { x: W / 2, y: H / 2 };
-  }
-
-  function obstacles() { return [ball, ...coins, ...holes]; }
-
-  function addCoin() {
-    const r = UNIT * 3.2;
-    coins.push({ ...randomSpot(r, obstacles()), r, spin: Math.random() * 6 });
-  }
-  function addHole() {
-    const r = UNIT * 5.5;
-    // Give the ball extra room so a new hole never spawns right under it
-    const avoid = obstacles().map(o => o === ball ? { ...o, r: o.r + UNIT * 14 } : o);
-    holes.push({ ...randomSpot(r, avoid), r });
-  }
-
   function newGame() {
-    ball = { x: W / 2, y: H / 2, vx: 0, vy: 0, r: UNIT * 4 };
-    coins = []; holes = []; particles = []; score = 0;
+    game = TiltCore.newGame(W / UNIT, H / UNIT);
+    particles = [];
     $('score').textContent = 0;
-    addHole(); addCoin();
     running = true;
   }
 
@@ -252,60 +230,25 @@
   function gameOver() {
     running = false;
     buzz([60, 40, 120]);
+    const score = game.score;
     if (score > best) { best = score; store.set('tiltball-best', best); $('best').textContent = best; }
     $('overText').textContent = `You grabbed ${score} coin${score === 1 ? '' : 's'}.` + (score === best && score > 0 ? ' New best!' : '');
     setTimeout(() => $('over').classList.remove('hidden'), 450);
   }
 
-  // ---------- Physics ----------
-  const ACCEL = 1800;      // px/s² at full tilt (scaled below by UNIT)
-  const FRICTION = 0.985;  // per-frame velocity retention (normalized to 60fps)
-  const BOUNCE = 0.45;     // wall restitution
-
   function update(dt) {
     keyTilt();
-    if (!running) { updateParticles(dt); return; }
-
-    const scale = UNIT / 8;
-    ball.vx += (tilt.x / MAX_TILT) * ACCEL * scale * dt;
-    ball.vy += (tilt.y / MAX_TILT) * ACCEL * scale * dt;
-    const f = Math.pow(FRICTION, dt * 60);
-    ball.vx *= f; ball.vy *= f;
-    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
-
-    // Walls
-    if (ball.x < ball.r)     { ball.x = ball.r;     ball.vx = -ball.vx * BOUNCE; }
-    if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -ball.vx * BOUNCE; }
-    if (ball.y < ball.r)     { ball.y = ball.r;     ball.vy = -ball.vy * BOUNCE; }
-    if (ball.y > H - ball.r) { ball.y = H - ball.r; ball.vy = -ball.vy * BOUNCE; }
-
-    // Holes pull the ball in slightly when close, then swallow it
-    for (const h of holes) {
-      const d = dist(ball, h);
-      if (d < h.r + ball.r * 0.3) {
-        const pull = (1 - d / (h.r + ball.r)) * ACCEL * scale * 1.5 * dt;
-        ball.vx += (h.x - ball.x) / (d || 1) * pull;
-        ball.vy += (h.y - ball.y) / (d || 1) * pull;
-      }
-      if (d < h.r - ball.r * 0.4) {
-        ball.x = h.x; ball.y = h.y; ball.vx = ball.vy = 0;
-        burst(h.x, h.y, '#5a6075', 18);
-        gameOver();
-        return;
-      }
-    }
-
-    // Coins
-    for (let i = coins.length - 1; i >= 0; i--) {
-      const c = coins[i];
-      c.spin += dt * 4;
-      if (dist(ball, c) < c.r + ball.r) {
-        coins.splice(i, 1);
-        score++; $('score').textContent = score;
-        burst(c.x, c.y, '#f2c14e');
-        buzz(15);
-        if (score % 3 === 0) addHole();
-        addCoin();
+    if (running) {
+      const events = TiltCore.step(game, tilt.x / MAX_TILT, tilt.y / MAX_TILT, dt);
+      for (const e of events) {
+        if (e.type === 'coin') {
+          $('score').textContent = game.score;
+          burst(e.x * UNIT, e.y * UNIT, '#f2c14e');
+          buzz(15);
+        } else if (e.type === 'fell') {
+          burst(e.x * UNIT, e.y * UNIT, '#5a6075', 18);
+          gameOver();
+        }
       }
     }
     updateParticles(dt);
@@ -322,62 +265,6 @@
   }
 
   // ---------- Drawing ----------
-  function drawBoard() {
-    // Felt-like board with a subtle grid
-    ctx.fillStyle = '#1d3b33';
-    ctx.fillRect(0, 0, W, H);
-    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
-    ctx.lineWidth = 1;
-    const step = UNIT * 10;
-    ctx.beginPath();
-    for (let x = step; x < W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
-    for (let y = step; y < H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
-    ctx.stroke();
-    // Inner wall shadow
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.lineWidth = UNIT * 1.5;
-    ctx.strokeRect(0, 0, W, H);
-  }
-
-  function drawHole(h) {
-    const g = ctx.createRadialGradient(h.x, h.y, h.r * 0.2, h.x, h.y, h.r);
-    g.addColorStop(0, '#000');
-    g.addColorStop(0.75, '#07100d');
-    g.addColorStop(1, '#2c5248');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, Math.PI * 2); ctx.fill();
-  }
-
-  function drawCoin(c) {
-    const squash = Math.abs(Math.cos(c.spin)) * 0.75 + 0.25; // spinning look
-    ctx.save();
-    ctx.translate(c.x, c.y);
-    ctx.scale(squash, 1);
-    ctx.fillStyle = '#b8892a';
-    ctx.beginPath(); ctx.arc(0, UNIT * 0.4, c.r, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#f2c14e';
-    ctx.beginPath(); ctx.arc(0, 0, c.r, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.beginPath(); ctx.arc(-c.r * 0.3, -c.r * 0.3, c.r * 0.3, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-  }
-
-  function drawBall() {
-    const b = ball;
-    // Shadow offset in the direction of tilt, for a bit of depth
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.ellipse(b.x + b.r * 0.25 + tilt.x * 0.05 * UNIT, b.y + b.r * 0.35 + tilt.y * 0.05 * UNIT, b.r, b.r * 0.9, 0, 0, Math.PI * 2);
-    ctx.fill();
-    const g = ctx.createRadialGradient(b.x - b.r * 0.35, b.y - b.r * 0.4, b.r * 0.1, b.x, b.y, b.r);
-    g.addColorStop(0, '#ffffff');
-    g.addColorStop(0.35, '#e05a47');
-    g.addColorStop(1, '#7a1f14');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
-  }
-
   function drawTiltIndicator() {
     // Small "bubble level" in the corner showing current tilt
     const R = UNIT * 6, cx = W - R - UNIT * 3, cy = H - R - UNIT * 8;
@@ -391,10 +278,12 @@
   }
 
   function draw() {
-    drawBoard();
-    holes.forEach(drawHole);
-    coins.forEach(drawCoin);
-    if (ball && running) drawBall();
+    TiltCore.drawBoard(ctx, W, H, UNIT);
+    if (game) {
+      game.holes.forEach(h => TiltCore.drawHole(ctx, h, UNIT));
+      game.coins.forEach(c => TiltCore.drawCoin(ctx, c, UNIT));
+      if (running) TiltCore.drawBall(ctx, game.ball, UNIT, { sx: tilt.x * 0.05, sy: tilt.y * 0.05 });
+    }
     for (const p of particles) {
       ctx.globalAlpha = Math.max(0, p.life);
       ctx.fillStyle = p.color;
@@ -409,7 +298,7 @@
   function frame(now) {
     const dt = Math.min((now - last) / 1000, 1 / 30); // cap to avoid tunneling after pauses
     last = now;
-    if (ball) update(dt);
+    if (game) update(dt);
     draw();
     requestAnimationFrame(frame);
   }
@@ -431,5 +320,6 @@
   requestAnimationFrame(frame);
 })();
 </script>
+
 </body>
 </html>

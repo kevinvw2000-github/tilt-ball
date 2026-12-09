@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tilt Ball · AI lab</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; min-width: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { background: #14161c; color: #e9e6dc; }
+  body {
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+    padding: calc(env(safe-area-inset-top) + 12px) 16px 10px;
+  }
+  header h1 { font-size: 22px; letter-spacing: -0.5px; }
+  header h1 span { color: #f2c14e; }
+  header a { color: #f2c14e; text-decoration: none; font-weight: 600; white-space: nowrap; }
+
+  .lab {
+    flex: 1; min-height: 0; display: grid; gap: 16px;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    padding: 0 16px calc(env(safe-area-inset-bottom) + 16px);
+  }
+  .stage { position: relative; min-height: 360px; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .panel { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: #1c1f27; border-radius: 10px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 24px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .stat small { opacity: .6; font-size: 12px; }
+
+  .chart { background: #1c1f27; border-radius: 10px; padding: 10px 12px; }
+  .chart .legend { display: flex; gap: 14px; font-size: 12px; opacity: .75; margin-bottom: 6px; }
+  .chart .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+  .chart canvas { width: 100%; height: 140px; display: block; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .seg { display: flex; background: #1c1f27; border-radius: 999px; padding: 3px; }
+  .seg button { background: none; color: #e9e6dc; box-shadow: none; padding: 8px 14px; }
+  .seg button.on { background: #f2c14e; color: #14161c; }
+  button {
+    font: inherit; font-weight: 650; font-size: 14px; color: #e9e6dc; cursor: pointer;
+    background: #262a34; border: 0; border-radius: 999px; padding: 10px 16px; min-height: 40px;
+  }
+  button.primary { background: #f2c14e; color: #14161c; }
+  button:disabled { opacity: .35; cursor: default; }
+  button:focus-visible { outline: 2px solid #f2c14e; outline-offset: 2px; }
+  #msg { font-size: 13px; color: #f2c14e; min-height: 18px; }
+  .note { font-size: 13px; opacity: .7; }
+  .note p + p { margin-top: 8px; }
+
+  @media (max-width: 760px) {
+    body { height: auto; min-height: 100dvh; }
+    .lab { grid-template-columns: 1fr; }
+    .stage { height: 62vh; height: 62dvh; }
+    .panel { overflow: visible; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tilt Ball <span>AI lab</span></h1>
+  <a href="./">Play it yourself →</a>
+</header>
+
+<main class="lab">
+  <div class="stage" id="stage"><canvas id="board"></canvas></div>
+
+  <aside class="panel">
+    <div class="stats">
+      <div class="stat"><small>Generation</small><b id="sGen">1</b></div>
+      <div class="stat"><small>Balls still playing</small><b id="sAlive">0</b></div>
+      <div class="stat"><small>Most coins this generation</small><b id="sGenBest">0</b></div>
+      <div class="stat"><small>Most coins ever</small><b id="sBest">0</b></div>
+    </div>
+
+    <div class="chart">
+      <div class="legend"><span><i style="background:#f2c14e"></i>Best ball</span><span><i style="background:#8fb8a8"></i>Average ball</span><span>coins per generation</span></div>
+      <canvas id="chart"></canvas>
+    </div>
+
+    <div class="row">
+      <div class="seg" id="speed" role="group" aria-label="Training speed">
+        <button data-speed="1">1×</button>
+        <button data-speed="10" class="on">10×</button>
+        <button data-speed="max">Max</button>
+      </div>
+      <button id="pauseBtn">Pause</button>
+    </div>
+    <div class="row">
+      <button id="watchBtn" class="primary" disabled>Watch the champion</button>
+      <button id="saveBtn" disabled>Save champion</button>
+      <button id="loadBtn" disabled>Load saved</button>
+      <button id="resetBtn">Start over</button>
+    </div>
+    <div id="msg"></div>
+
+    <div class="note">
+      <p>Each generation, 60 balls play the same board. Each one is steered by its own tiny neural network: 18 senses (its speed, where the coin is, the 3 closest holes, the walls) feed 12 neurons, which produce 2 outputs: tilt left/right and tilt up/down. Nobody tells them how to play.</p>
+      <p>When every ball is done, the best ones become parents of the next generation, mixed together with small random mutations. Balls score 10 points per coin, a little for getting closer to the coin, and lose a little for falling in. A ball that goes 12 seconds without a coin is out, so hiding in a corner doesn't pay.</p>
+      <p>The bright ball is the one being followed; the faded ones are the rest of the generation. After the first coin each ball gets its own coins, so the faded ones can look like they're wandering. The bubble in the corner shows the followed ball's tilt output.</p>
+    </div>
+  </aside>
+</main>
+
+<script src="game-core.js"></script>
+<script>
+{
+  const { clamp, dist } = TiltCore;
+  const $ = id => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }
+  };
+  const SAVE_KEY = 'tiltball-ai-v1';
+
+  // ---------- Settings ----------
+  const POP = 60;            // balls per generation
+  const ELITE = 4;           // best brains copied unchanged
+  const RANDOM_NEW = 2;      // fresh random brains each generation, for variety
+  const BW = 100, BH = 160;  // training board size in units (phone-shaped)
+  const DT = 1 / 60;         // fixed physics step
+  const MAX_TIME = 60;       // seconds per game
+  const BORED = 12;          // seconds without a coin before a ball is out
+  const MUT_RATE = 0.08, MUT_SIZE = 0.35;
+
+  // ---------- Neural network: 18 inputs → 12 hidden → 2 outputs ----------
+  const IN = 18, HID = 12, OUT = 2;
+  const NW = HID * (IN + 1) + OUT * (HID + 1); // weights + biases
+
+  function gauss() {
+    let u = 0; while (!u) u = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random());
+  }
+  function randomBrain() {
+    const w = new Float32Array(NW);
+    for (let i = 0; i < NW; i++) w[i] = gauss() * 0.5;
+    return w;
+  }
+
+  const hidden = new Float32Array(HID);
+  function think(w, inp, out) {
+    let k = 0;
+    for (let j = 0; j < HID; j++) {
+      let s = 0;
+      for (let i = 0; i < IN; i++) s += inp[i] * w[k++];
+      hidden[j] = Math.tanh(s + w[k++]);
+    }
+    for (let o = 0; o < OUT; o++) {
+      let s = 0;
+      for (let j = 0; j < HID; j++) s += hidden[j] * w[k++];
+      out[o] = Math.tanh(s + w[k++]);
+    }
+  }
+
+  // ---------- Senses: what a ball "sees" ----------
+  const inp = new Float32Array(IN), out = new Float32Array(OUT);
+  function sense(g) {
+    const b = g.ball;
+    let k = 0;
+    // 1–2: own velocity
+    inp[k++] = clamp(b.vx / 120, -1, 1);
+    inp[k++] = clamp(b.vy / 120, -1, 1);
+    // 3–5: direction and distance to the coin
+    const c = g.coins[0];
+    if (c) {
+      const dx = c.x - b.x, dy = c.y - b.y, d = Math.hypot(dx, dy) || 1;
+      inp[k++] = dx / d; inp[k++] = dy / d; inp[k++] = Math.min(d / 60, 1);
+    } else { inp[k++] = 0; inp[k++] = 0; inp[k++] = 1; }
+    // 6–14: the three nearest holes (direction + closeness)
+    let h1 = null, h2 = null, h3 = null, d1 = Infinity, d2 = Infinity, d3 = Infinity;
+    for (const h of g.holes) {
+      const d = dist(b, h);
+      if (d < d1) { h3 = h2; d3 = d2; h2 = h1; d2 = d1; h1 = h; d1 = d; }
+      else if (d < d2) { h3 = h2; d3 = d2; h2 = h; d2 = d; }
+      else if (d < d3) { h3 = h; d3 = d; }
+    }
+    for (const [h, d] of [[h1, d1], [h2, d2], [h3, d3]]) {
+      if (h) {
+        const dd = d || 1;
+        inp[k++] = (h.x - b.x) / dd; inp[k++] = (h.y - b.y) / dd;
+        inp[k++] = clamp(1 - (d - h.r - b.r) / 25, 0, 1);
+      } else { inp[k++] = 0; inp[k++] = 0; inp[k++] = 0; }
+    }
+    // 15–18: how close each wall is
+    const wall = d => clamp(1 - d / 20, 0, 1);
+    inp[k++] = wall(b.x - b.r);
+    inp[k++] = wall(g.w - b.x - b.r);
+    inp[k++] = wall(b.y - b.r);
+    inp[k++] = wall(g.h - b.y - b.r);
+  }
+
+  // ---------- Population ----------
+  let agents = [], gen = 1, seed = 1, history = [];
+  let champion = null, championScore = -1, championGen = 0;
+  let spot = null; // the agent the camera follows
+
+  function makeAgent(brain, id) {
+    return {
+      id, brain, game: TiltCore.newGame(BW, BH, TiltCore.rng(seed)),
+      done: false, fell: false, progress: 0, prevCoin: null, prevD: 0, fit: 0, ox: 0, oy: 0
+    };
+  }
+  function startGeneration(brains) {
+    seed = (Math.random() * 4294967296) >>> 0; // every ball in a generation gets the same layout
+    agents = brains.map((b, i) => makeAgent(b, i + 1));
+    spot = agents[0];
+  }
+  function fitness(a) {
+    return a.game.score * 10 + a.progress / 50 - (a.fell ? 3 : 0);
+  }
+
+  function simStep() {
+    let alive = 0;
+    for (const a of agents) {
+      if (a.done) continue;
+      const g = a.game;
+      sense(g);
+      think(a.brain, inp, out);
+      a.ox = out[0]; a.oy = out[1];
+      TiltCore.step(g, out[0], out[1], DT);
+
+      // Reward getting closer to the current coin
+      const c = g.coins[0];
+      if (c) {
+        const d = dist(g.ball, c);
+        if (c === a.prevCoin) a.progress += a.prevD - d;
+        a.prevCoin = c; a.prevD = d;
+      }
+      if (!g.alive) { a.done = true; a.fell = true; }
+      else if (g.time >= MAX_TIME || g.sinceCoin >= BORED) a.done = true;
+      if (!a.done) alive++;
+    }
+    if (alive === 0) nextGeneration();
+  }
+
+  // ---------- Evolution ----------
+  function pick(pool) { // tournament of 3
+    let best = null;
+    for (let i = 0; i < 3; i++) {
+      const a = pool[(Math.random() * pool.length) | 0];
+      if (!best || a.fit > best.fit) best = a;
+    }
+    return best.brain;
+  }
+  function crossover(p1, p2) { // swap whole neurons between parents
+    const c = p1.slice();
+    let k = 0;
+    for (let j = 0; j < HID; j++) { if (Math.random() < 0.5) c.set(p2.subarray(k, k + IN + 1), k); k += IN + 1; }
+    for (let o = 0; o < OUT; o++) { if (Math.random() < 0.5) c.set(p2.subarray(k, k + HID + 1), k); k += HID + 1; }
+    return c;
+  }
+  function mutate(w) {
+    for (let i = 0; i < w.length; i++) {
+      const r = Math.random();
+      if (r < 0.01) w[i] = gauss() * 0.5;
+      else if (r < MUT_RATE) w[i] += gauss() * MUT_SIZE;
+    }
+    return w;
+  }
+
+  function nextGeneration() {
+    for (const a of agents) a.fit = fitness(a);
+    agents.sort((a, z) => z.fit - a.fit);
+
+    const scores = agents.map(a => a.game.score);
+    const best = Math.max(...scores);
+    const avg = scores.reduce((s, v) => s + v, 0) / scores.length;
+    history.push({ best, avg });
+
+    // Champion = the brain with the most coins in any generation
+    const star = agents.find(a => a.game.score === best);
+    if (best > championScore) {
+      champion = star.brain.slice(); championScore = best; championGen = gen;
+    }
+
+    const pool = agents.slice(0, Math.floor(POP * 0.4));
+    const next = agents.slice(0, ELITE).map(a => a.brain);
+    for (let i = 0; i < RANDOM_NEW; i++) next.push(randomBrain());
+    while (next.length < POP) next.push(mutate(crossover(pick(pool), pick(pool))));
+
+    gen++;
+    startGeneration(next);
+    drawChart();
+    updateButtons();
+  }
+
+  function freshStart() {
+    gen = 1; history = []; champion = null; championScore = -1; championGen = 0;
+    startGeneration(Array.from({ length: POP }, randomBrain));
+    drawChart(); updateButtons();
+  }
+
+  // ---------- Watch the champion ----------
+  let mode = 'train', watch = null;
+  function startWatch() {
+    mode = 'watch';
+    watch = { game: TiltCore.newGame(BW, BH), pause: 0, last: null, ox: 0, oy: 0 };
+    $('watchBtn').textContent = 'Back to training';
+    say(`Watching the champion from generation ${championGen} on new boards.`);
+  }
+  function stopWatch() {
+    mode = 'train'; watch = null;
+    $('watchBtn').textContent = 'Watch the champion';
+    say('');
+  }
+  function watchStep() {
+    if (watch.pause > 0) {
+      watch.pause -= DT;
+      if (watch.pause <= 0) watch.game = TiltCore.newGame(BW, BH);
+      return;
+    }
+    const g = watch.game;
+    sense(g);
+    think(champion, inp, out);
+    watch.ox = out[0]; watch.oy = out[1];
+    TiltCore.step(g, out[0], out[1], DT);
+    if (!g.alive || g.time >= MAX_TIME || g.sinceCoin >= BORED) {
+      watch.last = { score: g.score, how: !g.alive ? 'fell in' : g.time >= MAX_TIME ? 'time up' : 'stalled' };
+      watch.pause = 1.5;
+    }
+  }
+
+  // ---------- Drawing ----------
+  const board = $('board'), ctx = board.getContext('2d');
+  const chart = $('chart'), cctx = chart.getContext('2d');
+  let BWpx = 0, BHpx = 0, DPR = 1;
+
+  function sizeCanvas(cv, c2) {
+    DPR = Math.min(window.devicePixelRatio || 1, 3);
+    const w = cv.clientWidth, h = cv.clientHeight;
+    cv.width = Math.round(w * DPR); cv.height = Math.round(h * DPR);
+    c2.setTransform(DPR, 0, 0, DPR, 0, 0);
+    return [w, h];
+  }
+  const boardRO = new ResizeObserver(() => { [BWpx, BHpx] = sizeCanvas(board, ctx); });
+  boardRO.observe($('stage'));
+  const chartRO = new ResizeObserver(() => drawChart());
+  chartRO.observe(chart);
+
+  function pickSpot() {
+    if (spot && !spot.done) return;
+    let best = null;
+    for (const a of agents) {
+      if (a.done) continue;
+      a.fit = fitness(a);
+      if (!best || a.fit > best.fit) best = a;
+    }
+    if (best) spot = best;
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, BWpx, BHpx);
+    const U = Math.min(BWpx / BW, BHpx / BH);
+    if (!(U > 0)) return;
+    const ox = (BWpx - BW * U) / 2, oy = (BHpx - BH * U) / 2;
+    ctx.save();
+    ctx.translate(ox, oy);
+
+    let g, tx, ty, label;
+    if (mode === 'watch') {
+      g = watch.game; tx = watch.ox; ty = watch.oy;
+      label = watch.pause > 0 && watch.last
+        ? `Champion ${watch.last.how}: ${watch.last.score} coin${watch.last.score === 1 ? '' : 's'}`
+        : `Champion · ${g.score} coin${g.score === 1 ? '' : 's'} · ${g.time.toFixed(0)}s`;
+    } else {
+      pickSpot();
+      g = spot.game; tx = spot.ox; ty = spot.oy;
+      label = `Gen ${gen} · following #${spot.id} · ${g.score} coin${g.score === 1 ? '' : 's'}`;
+    }
+
+    TiltCore.drawBoard(ctx, BW * U, BH * U, U);
+    g.holes.forEach(h => TiltCore.drawHole(ctx, h, U));
+    g.coins.forEach(c => TiltCore.drawCoin(ctx, c, U));
+
+    if (mode === 'train') {
+      ctx.fillStyle = 'rgba(224, 90, 71, 0.22)';
+      for (const a of agents) {
+        if (a.done || a === spot) continue;
+        const b = a.game.ball;
+        ctx.beginPath(); ctx.arc(b.x * U, b.y * U, b.r * U, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    if (g.alive) TiltCore.drawBall(ctx, g.ball, U, { sx: tx * 1.25, sy: ty * 1.25 });
+
+    // Label along the top
+    ctx.fillStyle = 'rgba(233, 230, 220, 0.85)';
+    ctx.font = `600 ${Math.max(12, U * 3.4)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, U * 3, U * 4.5);
+
+    // Bubble level showing the brain's tilt output
+    const R = U * 6, cx = BW * U - R - U * 3, cy = BH * U - R - U * 3;
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
+    ctx.fillStyle = 'rgba(242,193,78,0.9)';
+    ctx.beginPath(); ctx.arc(cx + tx * (R - U), cy + ty * (R - U), U * 1.3, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawChart() {
+    const [w, h] = sizeCanvas(chart, cctx);
+    cctx.clearRect(0, 0, w, h);
+    cctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    if (history.length === 0) {
+      cctx.fillStyle = 'rgba(233,230,220,0.5)';
+      cctx.textBaseline = 'middle';
+      cctx.fillText('Fills in as each generation finishes.', 0, h / 2);
+      return;
+    }
+    const top = 16, bottom = h - 16;
+    const maxY = Math.max(3, ...history.map(p => p.best));
+    const n = history.length;
+    const X = i => (n === 1 ? w / 2 : (i / (n - 1)) * (w - 2) + 1);
+    const Y = v => bottom - (v / maxY) * (bottom - top);
+
+    cctx.strokeStyle = 'rgba(255,255,255,0.12)'; cctx.lineWidth = 1;
+    cctx.beginPath(); cctx.moveTo(0, bottom + 0.5); cctx.lineTo(w, bottom + 0.5); cctx.stroke();
+
+    for (const [key, color, width] of [['avg', '#8fb8a8', 1.5], ['best', '#f2c14e', 2]]) {
+      cctx.strokeStyle = color; cctx.lineWidth = width; cctx.lineJoin = 'round';
+      cctx.beginPath();
+      history.forEach((p, i) => (i ? cctx.lineTo(X(i), Y(p[key])) : cctx.moveTo(X(i), Y(p[key]))));
+      cctx.stroke();
+      if (n === 1) { cctx.fillStyle = color; cctx.beginPath(); cctx.arc(X(0), Y(history[0][key]), 3, 0, Math.PI * 2); cctx.fill(); }
+    }
+
+    cctx.fillStyle = 'rgba(233,230,220,0.55)';
+    cctx.textBaseline = 'top';
+    cctx.fillText(`${maxY} coins`, 0, 0);
+    cctx.textBaseline = 'bottom';
+    cctx.fillText('gen 1', 0, h);
+    if (n > 1) {
+      const lastLabel = `gen ${n}`;
+      cctx.fillText(lastLabel, w - cctx.measureText(lastLabel).width, h);
+    }
+  }
+
+  function updateStats() {
+    $('sGen').textContent = gen;
+    let alive = 0, genBest = 0;
+    for (const a of agents) { if (!a.done) alive++; if (a.game.score > genBest) genBest = a.game.score; }
+    $('sAlive').textContent = `${alive}/${POP}`;
+    $('sGenBest').textContent = genBest;
+    $('sBest').textContent = Math.max(0, championScore);
+  }
+
+  // ---------- Controls ----------
+  let speed = 10, paused = false;
+  function say(text) { $('msg').textContent = text; }
+
+  function updateButtons() {
+    $('watchBtn').disabled = !champion;
+    $('saveBtn').disabled = !champion;
+    $('loadBtn').disabled = !store.get(SAVE_KEY);
+  }
+
+  $('speed').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    speed = b.dataset.speed === 'max' ? 'max' : +b.dataset.speed;
+    for (const x of $('speed').querySelectorAll('button')) x.classList.toggle('on', x === b);
+  });
+  $('pauseBtn').addEventListener('click', () => {
+    paused = !paused;
+    $('pauseBtn').textContent = paused ? 'Resume' : 'Pause';
+  });
+  $('watchBtn').addEventListener('click', () => { if (mode === 'watch') stopWatch(); else if (champion) startWatch(); });
+
+  $('saveBtn').addEventListener('click', () => {
+    if (!champion) return;
+    const ok = store.set(SAVE_KEY, JSON.stringify({
+      brain: Array.from(champion), score: championScore, championGen, gen, history, net: [IN, HID, OUT]
+    }));
+    say(ok ? `Saved the champion (${championScore} coins, generation ${championGen}) in this browser.` : 'Could not save in this browser.');
+    updateButtons();
+  });
+
+  $('loadBtn').addEventListener('click', () => {
+    let s = null;
+    try { s = JSON.parse(store.get(SAVE_KEY)); } catch {}
+    if (!s || !Array.isArray(s.brain) || s.brain.length !== NW) { say('No usable save found.'); return; }
+    if (mode === 'watch') stopWatch();
+    champion = Float32Array.from(s.brain);
+    championScore = s.score; championGen = s.championGen;
+    history = Array.isArray(s.history) ? s.history : [];
+    gen = (s.gen || history.length + 1);
+    // New population built around the saved champion
+    const brains = [champion.slice()];
+    while (brains.length < POP) brains.push(mutate(champion.slice()));
+    startGeneration(brains);
+    drawChart(); updateButtons();
+    say(`Loaded the champion from generation ${championGen} and kept training from there.`);
+  });
+
+  let resetArmed = 0;
+  $('resetBtn').addEventListener('click', () => {
+    if (performance.now() - resetArmed > 3000) {
+      resetArmed = performance.now();
+      $('resetBtn').textContent = 'Tap again to start over';
+      setTimeout(() => { $('resetBtn').textContent = 'Start over'; }, 3000);
+      return;
+    }
+    resetArmed = 0;
+    $('resetBtn').textContent = 'Start over';
+    if (mode === 'watch') stopWatch();
+    freshStart();
+    say('Started over with 60 random brains.');
+  });
+
+  // ---------- Main loop ----------
+  let last = performance.now(), acc = 0, frameNo = 0;
+  function frame(now) {
+    const elapsed = Math.min((now - last) / 1000, 0.1);
+    last = now;
+    if (!paused) {
+      if (mode === 'watch') {
+        acc += elapsed;
+        while (acc >= DT) { watchStep(); acc -= DT; }
+      } else if (speed === 'max') {
+        const t0 = performance.now();
+        do { simStep(); } while (performance.now() - t0 < 12);
+        acc = 0;
+      } else {
+        acc += elapsed * speed;
+        let n = 0;
+        while (acc >= DT && n < 2000) { simStep(); acc -= DT; n++; }
+        if (n >= 2000) acc = 0;
+      }
+    }
+    render();
+    if (frameNo++ % 6 === 0) updateStats();
+    requestAnimationFrame(frame);
+  }
+
+  // Expose a tiny hook for testing in the browser console
+  window.tiltLab = { simStep, get gen() { return gen; }, get history() { return history; }, get championScore() { return championScore; } };
+
+  freshStart();
+  updateStats();
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
